@@ -1,6 +1,11 @@
 pipeline {
     agent any
 
+    environment {
+        PROD_DOCKER_HOST = 'ssh://deploy@192.0.2.10'
+        PROD_DB_HOST = '192.0.2.20'
+    }
+
     stages {
         stage('Build') {
             steps {
@@ -178,6 +183,36 @@ pipeline {
                     docker logs todoapp || true
                     exit 1
                 '''
+            }
+        }
+
+        stage('Deploy production') {
+            steps {
+                sshagent(credentials: ['dmz010-deploy']) {
+                    withCredentials([string(credentialsId: 'todo-db-password', variable: 'DB_PASS')]) {
+                        sh '''
+                            set -e
+                            export DOCKER_HOST="$PROD_DOCKER_HOST"
+
+                            # Image bouwen op dmz010
+                            docker build -t todoapp:prod ./TodoApp
+
+                            # Tabel aanmaken in de productiedatabase op dmz020
+                            # (vanaf dmz010, want todo_user mag alleen van daar inloggen)
+                            docker run --rm -i mariadb:11 \
+                              mariadb -h "$PROD_DB_HOST" -utodo_user -p"$DB_PASS" todo_db \
+                              < TodoApp/schema.sql
+
+                            # Container vervangen
+                            docker rm -f todoapp-prod 2>/dev/null || true
+                            docker run -d --name todoapp-prod --restart unless-stopped \
+                              -p 127.0.0.1:8081:8080 \
+                              -e ConnectionStrings__TodoDb="Server=$PROD_DB_HOST;Port=3306;Database=todo_db;User=todo_user;Password=$DB_PASS;" \
+                              todoapp:prod
+                            docker ps --filter name=todoapp-prod
+                        '''
+                    }
+                }
             }
         }
     }
